@@ -17,6 +17,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo clippy --workspace --all-features --tests -- -D warnings
+      - run: cargo test --workspace
       - run: cargo test --workspace --all-features
 
   msrv:

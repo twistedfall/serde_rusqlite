@@ -1,9 +1,11 @@
+use std::assert_matches;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 use rusqlite::types::Value;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use serde_rusqlite::{
 	columns_from_statement, from_row, from_row_with_columns, from_rows, from_rows_ref, to_params, to_params_named,
 	to_params_named_with_fields, Error,
@@ -27,19 +29,19 @@ fn make_connection_with_spec(table_spec: &str) -> rusqlite::Connection {
 	con
 }
 
+fn deser_select<D: DeserializeOwned>(expressions: &str) -> Result<D, Error> {
+	let con = make_connection();
+	let mut stmt = con.prepare(&format!("SELECT {expressions}"))?;
+	let mut rows = stmt.query([])?;
+	from_row(rows.next()?.unwrap())
+}
+
 fn test_value_same<T: Serialize + DeserializeOwned + PartialEq + Debug>(db_type: &str, src: &T) {
 	test_values(db_type, src, src)
 }
 
 fn test_values<D: DeserializeOwned + PartialEq + Debug>(db_type: &str, value_ser: &impl Serialize, value_de: &D) {
 	test_values_with_cmp_fn::<_, _, &dyn Fn(&D, &D) -> bool>(db_type, value_ser, value_de, None)
-}
-
-fn test_ser_err<S: Serialize, F: Fn(&Error) -> bool>(value: &S, err_check_fn: F) {
-	match to_params(value) {
-		Err(e) => assert!(err_check_fn(&e), "Error raised was not of the correct type, got: {e}"),
-		_ => panic!("Error was not raised"),
-	}
 }
 
 fn test_values_with_cmp_fn<S, D, F>(db_type: &str, value_ser: &S, value_de: &D, comparison_fn: Option<F>)
@@ -54,16 +56,15 @@ where
 		.unwrap();
 	// deserialization
 	let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-	let res = stmt.query_and_then([], from_row::<D>).unwrap();
-	for row in res {
-		let row = row.unwrap();
-		match comparison_fn {
-			None => assert_eq!(*value_de, row),
-			Some(ref comparison_fn) => assert!(
-				comparison_fn(&row, value_de),
-				"value after deserialization is not the same as before"
-			),
-		}
+	let mut res = stmt.query_and_then([], from_row::<D>).unwrap();
+	let row = res.next().expect("expected one row after insertion").unwrap();
+	assert!(res.next().is_none(), "expected exactly one row after insertion");
+	match comparison_fn {
+		None => assert_eq!(*value_de, row),
+		Some(comparison_fn) => assert!(
+			comparison_fn(&row, value_de),
+			"value after deserialization is not the same as before"
+		),
 	}
 }
 
@@ -71,6 +72,9 @@ where
 fn test_bool() {
 	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &false);
 	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &true);
+
+	let values = deser_select::<(bool, bool, bool, bool)>("-1, 2, 0.0, -0.5").unwrap();
+	assert_eq!((true, true, false, true), values);
 }
 
 #[test]
@@ -87,7 +91,11 @@ fn test_uint() {
 	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &7162u16);
 	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &98172983_u32);
 	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &98169812698712987_u64);
-	test_ser_err(&u64::MAX, |err| matches!(*err, Error::ValueTooLarge(..)));
+	let max = i64::MAX as u64;
+	test_value_same("INT CHECK(typeof(test_column) == 'integer')", &max);
+	for value in [max + 1, u64::MAX] {
+		assert_matches!(to_params(value).err(), Some(Error::ValueTooLarge(_)), "{value}");
+	}
 }
 
 #[test]
@@ -111,30 +119,32 @@ fn test_float() {
 		&f32::NAN,
 		Some(|db: &f32, value: &f32| db.is_nan() && value.is_nan()),
 	);
+	let values = deser_select::<(Option<f32>, Option<f64>)>("NULL, NULL").unwrap();
+	assert_eq!((None, None), values);
 }
 
 #[test]
 fn test_string() {
-	test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &'a');
-	test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &"test string".to_owned());
-	test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &"Ünicódé".to_owned());
-	let val = "test string";
-	test_values("TEXT CHECK(typeof(test_column) == 'text')", &val, &val.to_string());
+	const TEXT: &str = "TEXT CHECK(typeof(test_column) == 'text')";
+	for ch in ['a', 'é', '🦀'] {
+		test_value_same(TEXT, &ch);
+	}
+	test_value_same(TEXT, &"Ünicódé".to_owned());
+	for val in ["test string", "Ünicódé"] {
+		test_values(TEXT, &val, &val.to_owned());
+	}
 }
 
 #[test]
 fn test_bytes() {
-	let val = b"123456";
-	test_values(
-		"BLOB CHECK(typeof(test_column) == 'blob')",
-		&serde_bytes::Bytes::new(val),
-		&val.to_vec(),
-	);
-	test_values(
-		"BLOB CHECK(typeof(test_column) == 'blob')",
-		&serde_bytes::Bytes::new(val),
-		&serde_bytes::ByteBuf::from(val.to_vec()),
-	);
+	const BLOB: &str = "BLOB CHECK(typeof(test_column) == 'blob')";
+	for val in [b"123456".as_slice(), b"", b"\x00\xff\x00"] {
+		let bytes = serde_bytes::Bytes::new(val);
+		test_values(BLOB, &bytes, &val.to_vec());
+		test_values(BLOB, &bytes, &serde_bytes::ByteBuf::from(val.to_vec()));
+		// A Vec<u8> inside a tuple binds as a single BLOB.
+		test_value_same(BLOB, &(val.to_vec(),));
+	}
 }
 
 #[test]
@@ -146,17 +156,44 @@ fn test_nullable() {
 
 #[test]
 fn test_enum() {
-	{
-		#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
-		enum Test {
-			A,
-			B,
-			C,
-		}
-		test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &Test::A);
-		test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &Test::B);
-		test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &Test::C);
+	#[derive(Deserialize, Serialize, Debug, PartialEq)]
+	enum Test {
+		A,
+		Newtype(i64),
+		Tuple(i64, i64),
+		Struct { id: i64 },
 	}
+	test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &Test::A);
+	assert_matches!(deser_select::<Test>("'Unknown'"), Err(Error::Deserialization { .. }));
+	for variant in ["'Newtype'", "'Tuple'", "'Struct'"] {
+		assert_matches!(deser_select::<Test>(variant), Err(Error::Unsupported(_)), "{variant}");
+	}
+}
+
+#[test]
+fn test_unsupported_params() {
+	#[derive(Serialize)]
+	struct Record<T> {
+		value: T,
+	}
+
+	let record = Record { value: 1 };
+	let map = HashMap::from([("key", 1)]);
+	assert_matches!(to_params(&record).err(), Some(Error::Unsupported(_)));
+	assert_matches!(to_params(&map).err(), Some(Error::Unsupported(_)));
+
+	assert_matches!(to_params_named(1).err(), Some(Error::Unsupported(_)));
+	assert_matches!(to_params_named((1, 2)).err(), Some(Error::Unsupported(_)));
+	assert_matches!(to_params_named(vec![1, 2]).err(), Some(Error::Unsupported(_)));
+	assert_matches!(to_params_named(HashMap::from([(1, 2)])).err(), Some(Error::Unsupported(_)));
+
+	// Each field must fit in one SQLite value. Only byte sequences can become BLOBs.
+	assert_matches!(to_params_named(Record { value: record }).err(), Some(Error::Unsupported(_)));
+	assert_matches!(to_params_named(Record { value: map }).err(), Some(Error::Unsupported(_)));
+	assert_matches!(
+		to_params_named(Record { value: vec![1_i32] }).err(),
+		Some(Error::Unsupported(_))
+	);
 }
 
 #[test]
@@ -235,40 +272,32 @@ fn test_map() {
 
 #[test]
 fn test_serde_json_value() {
+	let con = make_connection();
+
+	// All five SQLite storage classes in one row.
 	{
-		let con = make_connection_with_spec(
-			"
-			field_1 TEXT CHECK(typeof(field_1) == 'text'),
-			field_2 TEXT CHECK(typeof(field_2) == 'text')
-			",
-		);
-		// serialization
-		let mut src = HashMap::<String, String>::new();
-		src.insert("field_1".to_string(), "test 1".to_string());
-		src.insert("field_2".to_string(), "test 2".to_string());
-		con.execute(
-			"INSERT INTO test VALUES(:field_1, :field_2)",
-			to_params_named(&src).unwrap().to_slice().as_slice(),
-		)
-		.unwrap();
-		// select *
-		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-		{
-			let res = from_rows::<HashMap<String, serde_json::Value>>(stmt.query([]).unwrap());
-			let res = res.collect::<Result<Vec<_>, Error>>().unwrap();
-			let expected = HashMap::from([
-				("field_1".to_string(), serde_json::Value::from("test 1")),
-				("field_2".to_string(), serde_json::Value::from("test 2")),
-			]);
-			assert_eq!(&[expected], res.as_slice());
-		}
-		// select field_1
-		let mut stmt = con.prepare("SELECT field_1 FROM test").unwrap();
-		{
-			let res = from_rows::<serde_json::Value>(stmt.query([]).unwrap());
-			let res = res.collect::<Result<Vec<_>, Error>>().unwrap();
-			assert_eq!(&[serde_json::Value::String("test 1".to_string())], res.as_slice());
-		}
+		let mut stmt = con
+			.prepare("SELECT 'test 1' AS field_1, 'test 2' AS field_2, -42 AS i, 1.5 AS r, NULL AS n, X'00FF' AS b")
+			.unwrap();
+		let res = from_rows::<HashMap<String, serde_json::Value>>(stmt.query([]).unwrap());
+		let res = res.collect::<Result<Vec<_>, Error>>().unwrap();
+		let expected = HashMap::from([
+			("field_1".to_owned(), json!("test 1")),
+			("field_2".to_owned(), json!("test 2")),
+			("i".to_owned(), json!(-42)),
+			("r".to_owned(), json!(1.5)),
+			("n".to_owned(), serde_json::Value::Null),
+			("b".to_owned(), json!([0, 255])),
+		]);
+		assert_eq!(&[expected], res.as_slice());
+	}
+
+	// A top-level JSON scalar.
+	{
+		let mut stmt = con.prepare("SELECT 'test 1'").unwrap();
+		let res = from_rows::<serde_json::Value>(stmt.query([]).unwrap());
+		let res = res.collect::<Result<Vec<_>, Error>>().unwrap();
+		assert_eq!(&[json!("test 1")], res.as_slice());
 	}
 }
 
@@ -280,18 +309,8 @@ fn test_tuple() {
 	let src: Test = (34, 76.4, "the test".into(), vec![10, 20, 30], Some(9));
 	con.execute("INSERT INTO test VALUES(?, ?, ?, ?, ?)", to_params(&src).unwrap())
 		.unwrap();
-	let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-	// deserialization with columns
 	{
-		let columns = columns_from_statement(&stmt);
-		let mut res = stmt
-			.query_and_then([], |row| from_row_with_columns::<Test>(row, &columns))
-			.unwrap();
-		assert_eq!(src, res.next().unwrap().unwrap());
-	}
-
-	// deserialization without columns
-	{
+		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
 		let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
 		assert_eq!(src, res.next().unwrap().unwrap());
 	}
@@ -302,10 +321,11 @@ fn test_tuple() {
 		let mut rows = stmt.query([]).unwrap();
 		let row = rows.next().unwrap().unwrap();
 
-		let err = from_row::<(i64, i64)>(row).unwrap_err();
-		assert!(matches!(err, Error::Deserialization { column: None, .. }));
-		let err = from_row::<(String, i64)>(row).unwrap_err();
-		assert!(matches!(err, Error::Deserialization { column: None, .. }));
+		assert_matches!(from_row::<(i64, i64)>(row), Err(Error::Deserialization { column: None, .. }));
+		assert_matches!(
+			from_row::<(String, i64)>(row),
+			Err(Error::Deserialization { column: None, .. })
+		);
 	}
 
 	// column names as context for conversion errors
@@ -314,30 +334,57 @@ fn test_tuple() {
 		let mut rows = stmt.query([]).unwrap();
 		let row = rows.next().unwrap().unwrap();
 
-		let err = from_row::<(i64, i64)>(row).unwrap_err();
-		assert!(matches!(err, Error::Deserialization { column: Some(name), .. } if name == "f_text"));
+		assert_matches!(from_row::<(i64, i64)>(row), Err(Error::Deserialization { column: Some(name), .. }) if name == "f_text");
 
-		let err = from_row_with_columns::<(i64, i64)>(row, &[]).unwrap_err();
-		assert!(matches!(err, Error::Deserialization { column: None, .. }));
+		assert_matches!(
+			from_row_with_columns::<(i64, i64)>(row, &[]),
+			Err(Error::Deserialization { column: None, .. })
+		);
 		assert_eq!((src.0, src.2), from_row_with_columns::<(i64, String)>(row, &[]).unwrap());
 	}
 }
 
 #[test]
-fn test_from_rows_already_exhausted() {
-	let con = rusqlite::Connection::open_in_memory().unwrap();
-	let mut stmt = con.prepare("SELECT 1").unwrap();
-	let mut rows = stmt.query([]).unwrap();
-	assert!(rows.next().unwrap().is_some());
-	assert!(rows.next().unwrap().is_none());
+fn test_from_rows() {
+	let con = make_connection();
 
-	let mut borrowed = from_rows_ref::<i64>(&mut rows);
-	assert!(borrowed.next().is_none());
-	assert!(borrowed.next().is_none());
+	// Wrap an empty result set before reading any rows.
+	{
+		let mut stmt = con.prepare("SELECT 1 WHERE 0").unwrap();
+		let mut rows = from_rows::<i64>(stmt.query([]).unwrap());
+		assert!(rows.next().is_none());
+		assert!(rows.next().is_none());
+	}
 
-	let mut owned = from_rows::<i64>(rows);
-	assert!(owned.next().is_none());
-	assert!(owned.next().is_none());
+	// Borrow the first row, then resume at the second row with the owning iterator.
+	{
+		let mut stmt = con.prepare("VALUES (1), (2), ('bad'), (3)").unwrap();
+		let mut rows = stmt.query([]).unwrap();
+		let mut borrowed = from_rows_ref::<i64>(&mut rows);
+		assert_eq!(1, borrowed.next().unwrap().unwrap());
+		let mut owned = from_rows::<i64>(rows);
+		assert_eq!(2, owned.next().unwrap().unwrap());
+		assert_matches!(owned.next(), Some(Err(Error::Deserialization { .. })));
+		assert_eq!(3, owned.next().unwrap().unwrap());
+		assert!(owned.next().is_none());
+		assert!(owned.next().is_none());
+	}
+
+	// Exhaust the underlying rows before wrapping them.
+	{
+		let mut stmt = con.prepare("SELECT 1").unwrap();
+		let mut rows = stmt.query([]).unwrap();
+		assert!(rows.next().unwrap().is_some());
+		assert!(rows.next().unwrap().is_none());
+
+		let mut borrowed = from_rows_ref::<i64>(&mut rows);
+		assert!(borrowed.next().is_none());
+		assert!(borrowed.next().is_none());
+
+		let mut owned = from_rows::<i64>(rows);
+		assert!(owned.next().is_none());
+		assert!(owned.next().is_none());
+	}
 }
 
 #[test]
@@ -350,7 +397,7 @@ fn test_struct_with_newtype_field() {
 		id: Id,
 	}
 
-	let con = rusqlite::Connection::open_in_memory().unwrap();
+	let con = make_connection();
 	let mut stmt = con.prepare("SELECT 1 AS other, 42 AS id").unwrap();
 	let mut rows = stmt.query([]).unwrap();
 	let row = rows.next().unwrap().unwrap();
@@ -369,6 +416,7 @@ fn test_struct() {
 		#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 		struct Test;
 		test_value_same("TEXT CHECK(typeof(test_column) == 'text')", &Test);
+		assert_matches!(deser_select::<Test>("'Other'"), Err(Error::Deserialization { .. }));
 	}
 	{
 		let con = make_connection();
@@ -408,20 +456,9 @@ fn test_struct() {
 			to_params_named(src_ref).unwrap().to_slice().as_slice(),
 		)
 		.unwrap();
-		// deserialization with columns
 		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-		{
-			let columns = columns_from_statement(&stmt);
-			let mut res = stmt
-				.query_and_then([], |row| from_row_with_columns::<Test>(row, &columns))
-				.unwrap();
-			assert_eq!(src, res.next().unwrap().unwrap());
-		}
-		// deserialization without columns
-		{
-			let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
-			assert_eq!(src, res.next().unwrap().unwrap());
-		}
+		let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
+		assert_eq!(src, res.next().unwrap().unwrap());
 	}
 
 	{
@@ -445,24 +482,19 @@ fn test_struct() {
 		};
 		con.execute(
 			"INSERT INTO test VALUES(:f_integer, :f_real, :f_text, :f_blob, :f_null)",
-			&*to_params_named(&src).unwrap().to_slice(),
-		)
-		.unwrap();
-		con.execute(
-			"INSERT INTO test VALUES(:f_integer, :f_real, :f_text, :f_blob, :f_null)",
 			to_params_named(&src).unwrap().to_slice().as_slice(),
 		)
 		.unwrap();
-		// deserialization with columns
+
 		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-		let mut rows = stmt.query([]).unwrap();
-		// deserialization
-		let mut res = from_rows_ref::<Test>(&mut rows);
-		assert_eq!(src, res.next().unwrap().unwrap());
-		let row = rows.next().unwrap().unwrap();
-		assert_eq!(src, from_row::<Test>(row).unwrap());
+		{
+			let mut res = from_rows::<Test>(stmt.query([]).unwrap());
+			assert_eq!(src, res.next().unwrap().unwrap());
+		}
 
 		// swap the two integer fields using custom column names
+		let mut rows = stmt.query([]).unwrap();
+		let row = rows.next().unwrap().unwrap();
 		let columns = ["f_null", "f_real", "f_text", "f_blob", "f_integer"].map(str::to_owned);
 		assert_eq!(
 			Test {
@@ -472,40 +504,7 @@ fn test_struct() {
 			},
 			from_row_with_columns::<Test>(row, &columns).unwrap()
 		);
-		assert!(matches!(
-			from_row_with_columns::<Test>(row, &[]),
-			Err(Error::Deserialization { .. })
-		));
-	}
-
-	{
-		let con = make_connection();
-		#[derive(Deserialize, Serialize, Debug, PartialEq)]
-		struct Test {
-			#[serde(with = "serde_bytes")]
-			f_blob: Vec<u8>,
-			f_integer: i64,
-			f_text: String,
-			f_null: Option<i64>,
-			f_real: f64,
-		}
-		// serialization
-		let src = Test {
-			f_blob: vec![5, 10, 15],
-			f_integer: 10,
-			f_real: -65.3,
-			f_text: "".into(),
-			f_null: Some(43),
-		};
-		con.execute(
-			"INSERT INTO test VALUES(:f_integer, :f_real, :f_text, :f_blob, :f_null)",
-			to_params_named(&src).unwrap().to_slice().as_slice(),
-		)
-		.unwrap();
-		// deserialization
-		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
-		let mut res = from_rows::<Test>(stmt.query([]).unwrap());
-		assert_eq!(src, res.next().unwrap().unwrap());
+		assert_matches!(from_row_with_columns::<Test>(row, &[]), Err(Error::Deserialization { .. }));
 	}
 }
 
@@ -587,21 +586,16 @@ fn test_deser_err() {
 	let mut stmt = con.prepare("SELECT f_real, f_text FROM test").unwrap();
 	{
 		let mut res = from_rows::<Deser>(stmt.query([]).unwrap());
-		let err = res.next().unwrap();
-		match err {
-			Err(Error::Deserialization { column: Some(field), .. }) => {
-				assert_eq!("f_text", field)
-			}
-			_ => panic!("Unexpected result: {err:?}"),
-		}
+		assert_matches!(res.next(), Some(Err(Error::Deserialization { column: Some(field), .. })) if field == "f_text");
 	}
 }
 
 #[test]
-fn pluck_named() {
+fn test_to_params_named_with_fields() {
 	#[derive(Debug, Serialize, Deserialize)]
 	struct Food {
-		id: i32,
+		#[serde(rename = "id")]
+		food_id: i32,
 		name: String,
 		flavor: String,
 		color: String,
@@ -609,21 +603,40 @@ fn pluck_named() {
 	}
 
 	let item = Food {
-		id: 15,
+		food_id: 15,
 		name: "Snickers bar".to_string(),
 		flavor: "choco and caramel".to_string(),
 		color: "brown".to_string(),
 		expiration: "2021-04-05".to_string(),
 	};
 
+	let cases: &[(&[&str], &[&str])] = &[
+		(&[], &[":id", ":name", ":flavor", ":color", ":expiration"]),
+		(&["unknown"], &[]),
+		(&["food_id"], &[]),
+		(&["id", "id", "unknown"], &[":id"]),
+	];
+	for &(fields, expected) in cases {
+		let plucked = to_params_named_with_fields(&item, fields).unwrap();
+		let names = plucked.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+		assert_eq!(expected, names.as_slice(), "fields = {fields:?}");
+	}
+
 	let plucked = to_params_named_with_fields(item, &["flavor", "id"]).unwrap();
 	let params = plucked.to_slice();
 	let names = params.iter().map(|(name, _)| *name).collect::<Vec<_>>();
 	assert_eq!([":id", ":flavor"], names.as_slice());
 
-	let con = rusqlite::Connection::open_in_memory().unwrap();
+	let con = make_connection();
 	let values: (Value, Value) = con
 		.query_row("SELECT :id, :flavor", params.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
 		.unwrap();
 	assert_eq!((Value::Integer(15), Value::Text("choco and caramel".into())), values);
+
+	// Filtering must happen before attempting to serialize the excluded value.
+	let map = HashMap::from([("id", 42_u64), ("overflow", u64::MAX)]);
+	assert_matches!(to_params_named(&map).err(), Some(Error::ValueTooLarge(_)));
+	let params = to_params_named_with_fields(&map, &["id"]).unwrap();
+	assert_eq!(1, params.len());
+	assert_eq!(":id", params[0].0);
 }
