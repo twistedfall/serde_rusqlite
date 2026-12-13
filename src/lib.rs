@@ -14,8 +14,8 @@
 //! For deserialization, you can use two families of functions: `from_*()` and `from_*_with_columns()`.
 //! The most used one is the former. The latter allows you to specify column names for types that need
 //! them but don't supply them. This includes different `Map` types like [std::collections::HashMap].
-//! Specifying columns for deserialization into e.g. `struct` doesn't have any effect as the field list
-//! of the struct itself will be used in any case.
+//! When deserializing a `struct`, the supplied names determine which field receives each value,
+//! in the order the columns appear in the query result.
 //!
 //! SQLite only supports 5 types: `NULL` ([None]), `INTEGER` ([i64]), `REAL` ([f64]), `TEXT` ([String])
 //! and `BLOB` ([Vec<u8>]). Corresponding rust types are inside brackets.

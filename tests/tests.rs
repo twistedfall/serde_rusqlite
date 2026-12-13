@@ -222,15 +222,13 @@ fn test_map() {
 				.unwrap();
 			assert_eq!(src, res.next().unwrap().unwrap());
 		}
-		// deserialization with custom columns
+		// swap the first two keys and omit the third column
 		{
-			let columns = vec!["a".to_owned(), "b".to_owned()];
+			let columns = ["b".to_owned(), "a".to_owned()];
 			let mut res = stmt
 				.query_and_then([], |row| from_row_with_columns::<HashMap<char, i64>>(row, &columns))
 				.unwrap();
-			let mut src = src.clone();
-			src.remove(&'c');
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(HashMap::from([('b', 2), ('a', 1)]), res.next().unwrap().unwrap());
 		}
 	}
 }
@@ -461,7 +459,23 @@ fn test_struct() {
 		// deserialization
 		let mut res = from_rows_ref::<Test>(&mut rows);
 		assert_eq!(src, res.next().unwrap().unwrap());
-		assert_eq!(from_row::<Test>(rows.next().unwrap().unwrap()).unwrap(), src);
+		let row = rows.next().unwrap().unwrap();
+		assert_eq!(src, from_row::<Test>(row).unwrap());
+
+		// swap the two integer fields using custom column names
+		let columns = ["f_null", "f_real", "f_text", "f_blob", "f_integer"].map(str::to_owned);
+		assert_eq!(
+			Test {
+				f_integer: 43,
+				f_null: Some(10),
+				..src
+			},
+			from_row_with_columns::<Test>(row, &columns).unwrap()
+		);
+		assert!(matches!(
+			from_row_with_columns::<Test>(row, &[]),
+			Err(Error::Deserialization { .. })
+		));
 	}
 
 	{
