@@ -48,7 +48,11 @@ impl<'de> Deserializer<'de> for RowDeserializer<'de, '_, '_> {
 		visitor.visit_newtype_struct(self.row_value())
 	}
 
-	fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value> {
+	fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value> {
+		let count = self.row.as_ref().column_count();
+		if len > count {
+			return Err(serde_core::de::Error::invalid_length(count, &visitor));
+		}
 		visitor.visit_seq(RowSeqAccess { idx: 0, de: self })
 	}
 
@@ -229,7 +233,10 @@ impl<'de> SeqAccess<'de> for RowSeqAccess<'de, '_, '_> {
 				row: self.de.row,
 			})
 			.map(Some)
-			.map_err(|e| add_field_to_error(e, &self.de.columns[self.idx]));
+			.map_err(|e| match self.de.columns.get(self.idx) {
+				Some(column) => add_field_to_error(e, column),
+				None => e,
+			});
 		self.idx += 1;
 		out
 	}

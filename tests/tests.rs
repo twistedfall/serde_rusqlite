@@ -297,6 +297,32 @@ fn test_tuple() {
 		let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
 		assert_eq!(src, res.next().unwrap().unwrap());
 	}
+
+	// too few columns
+	{
+		let mut stmt = con.prepare("SELECT f_integer FROM test").unwrap();
+		let mut rows = stmt.query([]).unwrap();
+		let row = rows.next().unwrap().unwrap();
+
+		let err = from_row::<(i64, i64)>(row).unwrap_err();
+		assert!(matches!(err, Error::Deserialization { column: None, .. }));
+		let err = from_row::<(String, i64)>(row).unwrap_err();
+		assert!(matches!(err, Error::Deserialization { column: None, .. }));
+	}
+
+	// column names as context for conversion errors
+	{
+		let mut stmt = con.prepare("SELECT f_integer, f_text FROM test").unwrap();
+		let mut rows = stmt.query([]).unwrap();
+		let row = rows.next().unwrap().unwrap();
+
+		let err = from_row::<(i64, i64)>(row).unwrap_err();
+		assert!(matches!(err, Error::Deserialization { column: Some(name), .. } if name == "f_text"));
+
+		let err = from_row_with_columns::<(i64, i64)>(row, &[]).unwrap_err();
+		assert!(matches!(err, Error::Deserialization { column: None, .. }));
+		assert_eq!((src.0, src.2), from_row_with_columns::<(i64, String)>(row, &[]).unwrap());
+	}
 }
 
 #[test]
