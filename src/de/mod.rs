@@ -44,8 +44,8 @@ impl<'de> Deserializer<'de> for RowDeserializer<'de, '_, '_> {
 		self.row_value().deserialize_unit_struct(name, visitor)
 	}
 
-	fn deserialize_newtype_struct<V: Visitor<'de>>(self, _name: &'static str, visitor: V) -> Result<V::Value> {
-		visitor.visit_newtype_struct(self.row_value())
+	fn deserialize_newtype_struct<V: Visitor<'de>>(self, name: &'static str, visitor: V) -> Result<V::Value> {
+		self.row_value().deserialize_newtype_struct(name, visitor)
 	}
 
 	fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value> {
@@ -170,6 +170,10 @@ impl<'de> Deserializer<'de> for RowValue<'de, '_> {
 		}
 	}
 
+	fn deserialize_newtype_struct<V: Visitor<'de>>(self, _name: &'static str, visitor: V) -> Result<V::Value> {
+		visitor.visit_newtype_struct(self)
+	}
+
 	fn deserialize_enum<V: Visitor<'de>>(
 		self,
 		_name: &'static str,
@@ -181,8 +185,7 @@ impl<'de> Deserializer<'de> for RowValue<'de, '_> {
 
 	forward_to_deserialize_any! {
 		i8 i16 i32 i64 u8 u16 u32 u64 char str string bytes
-		newtype_struct seq tuple
-		tuple_struct map struct identifier ignored_any
+		seq tuple tuple_struct map struct identifier ignored_any
 	}
 }
 

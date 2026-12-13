@@ -343,6 +343,24 @@ fn test_from_rows_already_exhausted() {
 }
 
 #[test]
+fn test_struct_with_newtype_field() {
+	#[derive(Deserialize, Debug, PartialEq)]
+	struct Id(i64);
+
+	#[derive(Deserialize, Debug, PartialEq)]
+	struct Record {
+		id: Id,
+	}
+
+	let con = rusqlite::Connection::open_in_memory().unwrap();
+	let mut stmt = con.prepare("SELECT 1 AS other, 42 AS id").unwrap();
+	let mut rows = stmt.query([]).unwrap();
+	let row = rows.next().unwrap().unwrap();
+
+	assert_eq!(Record { id: Id(42) }, from_row::<Record>(row).unwrap());
+}
+
+#[test]
 fn test_struct() {
 	{
 		#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
