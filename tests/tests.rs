@@ -16,7 +16,7 @@ fn make_connection() -> rusqlite::Connection {
 		f_real REAL CHECK(typeof(f_real) IN ('real', 'null')),
 		f_text TEXT CHECK(typeof(f_text) IN ('text', 'null')),
 		f_blob BLOB CHECK(typeof(f_blob) IN ('blob', 'null')),
-		f_null INT CHECK(typeof(f_integer) IN ('integer', 'null'))
+		f_null INT CHECK(typeof(f_null) IN ('integer', 'null'))
 	",
 	)
 }
@@ -27,8 +27,8 @@ fn make_connection_with_spec(table_spec: &str) -> rusqlite::Connection {
 	con
 }
 
-fn test_value_same<T: Serialize + DeserializeOwned + PartialEq + Debug + Clone>(db_type: &str, src: &T) {
-	test_values(db_type, &src.clone(), src)
+fn test_value_same<T: Serialize + DeserializeOwned + PartialEq + Debug>(db_type: &str, src: &T) {
+	test_values(db_type, src, src)
 }
 
 fn test_values<D: DeserializeOwned + PartialEq + Debug>(db_type: &str, value_ser: &impl Serialize, value_de: &D) {
@@ -58,7 +58,7 @@ where
 	for row in res {
 		let row = row.unwrap();
 		match comparison_fn {
-			None => assert_eq!(row, *value_de),
+			None => assert_eq!(*value_de, row),
 			Some(ref comparison_fn) => assert!(
 				comparison_fn(&row, value_de),
 				"value after deserialization is not the same as before"
@@ -186,12 +186,12 @@ fn test_map() {
 			let mut res = stmt
 				.query_and_then([], |row| from_row_with_columns::<HashMap<String, i64>>(row, &columns))
 				.unwrap();
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(src, res.next().unwrap().unwrap());
 		}
 		// deserialization without columns
 		{
 			let mut res = stmt.query_and_then([], from_row::<HashMap<String, i64>>).unwrap();
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(src, res.next().unwrap().unwrap());
 		}
 	}
 
@@ -220,7 +220,7 @@ fn test_map() {
 			let mut res = stmt
 				.query_and_then([], |row| from_row_with_columns::<HashMap<char, i64>>(row, &columns))
 				.unwrap();
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(src, res.next().unwrap().unwrap());
 		}
 		// deserialization with custom columns
 		{
@@ -241,7 +241,7 @@ fn test_serde_json_value() {
 		let con = make_connection_with_spec(
 			"
 			field_1 TEXT CHECK(typeof(field_1) == 'text'),
-			field_2 TEXT CHECK(typeof(field_1) == 'text')
+			field_2 TEXT CHECK(typeof(field_2) == 'text')
 			",
 		);
 		// serialization
@@ -256,9 +256,13 @@ fn test_serde_json_value() {
 		// select *
 		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
 		{
-			let res = from_rows::<serde_json::Value>(stmt.query([]).unwrap());
+			let res = from_rows::<HashMap<String, serde_json::Value>>(stmt.query([]).unwrap());
 			let res = res.collect::<Result<Vec<_>, Error>>().unwrap();
-			assert_eq!(&[serde_json::Value::String("test 1".to_string())], res.as_slice());
+			let expected = HashMap::from([
+				("field_1".to_string(), serde_json::Value::from("test 1")),
+				("field_2".to_string(), serde_json::Value::from("test 2")),
+			]);
+			assert_eq!(&[expected], res.as_slice());
 		}
 		// select field_1
 		let mut stmt = con.prepare("SELECT field_1 FROM test").unwrap();
@@ -285,13 +289,13 @@ fn test_tuple() {
 		let mut res = stmt
 			.query_and_then([], |row| from_row_with_columns::<Test>(row, &columns))
 			.unwrap();
-		assert_eq!(res.next().unwrap().unwrap(), src);
+		assert_eq!(src, res.next().unwrap().unwrap());
 	}
 
 	// deserialization without columns
 	{
 		let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
-		assert_eq!(res.next().unwrap().unwrap(), src);
+		assert_eq!(src, res.next().unwrap().unwrap());
 	}
 }
 
@@ -352,12 +356,12 @@ fn test_struct() {
 			let mut res = stmt
 				.query_and_then([], |row| from_row_with_columns::<Test>(row, &columns))
 				.unwrap();
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(src, res.next().unwrap().unwrap());
 		}
 		// deserialization without columns
 		{
 			let mut res = stmt.query_and_then([], from_row::<Test>).unwrap();
-			assert_eq!(res.next().unwrap().unwrap(), src);
+			assert_eq!(src, res.next().unwrap().unwrap());
 		}
 	}
 
@@ -395,7 +399,7 @@ fn test_struct() {
 		let mut rows = stmt.query([]).unwrap();
 		// deserialization
 		let mut res = from_rows_ref::<Test>(&mut rows);
-		assert_eq!(res.next().unwrap().unwrap(), src);
+		assert_eq!(src, res.next().unwrap().unwrap());
 		assert_eq!(from_row::<Test>(rows.next().unwrap().unwrap()).unwrap(), src);
 	}
 
@@ -426,7 +430,7 @@ fn test_struct() {
 		// deserialization
 		let mut stmt = con.prepare("SELECT * FROM test").unwrap();
 		let mut res = from_rows::<Test>(stmt.query([]).unwrap());
-		assert_eq!(res.next().unwrap().unwrap(), src);
+		assert_eq!(src, res.next().unwrap().unwrap());
 	}
 }
 
@@ -474,11 +478,11 @@ fn test_attrs() {
 	{
 		let mut res = from_rows::<TestDeser>(stmt.query([]).unwrap());
 		let row = res.next().unwrap().unwrap();
-		assert_eq!(row.f_integer, i64::default());
-		assert_eq!(row.custom_real, src.custom_real);
-		assert_eq!(row.f_text, default_string());
-		assert_eq!(row.f_blob, src.f_blob);
-		assert_eq!(row.f_null, src.f_null);
+		assert_eq!(i64::default(), row.f_integer);
+		assert_eq!(src.custom_real, row.custom_real);
+		assert_eq!(default_string(), row.f_text);
+		assert_eq!(src.f_blob, row.f_blob);
+		assert_eq!(src.f_null, row.f_null);
 	}
 }
 
@@ -511,7 +515,7 @@ fn test_deser_err() {
 		let err = res.next().unwrap();
 		match err {
 			Err(Error::Deserialization { column: Some(field), .. }) => {
-				assert_eq!(field, "f_text")
+				assert_eq!("f_text", field)
 			}
 			_ => panic!("Unexpected result: {err:?}"),
 		}
