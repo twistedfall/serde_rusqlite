@@ -13,8 +13,8 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
     steps:
-      - uses: actions/checkout@v4
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: actions/checkout@v7
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo clippy --workspace --all-features --tests -- -D warnings
       - run: cargo test --workspace --all-features
@@ -25,8 +25,8 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
     steps:
-      - uses: actions/checkout@v4
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: actions/checkout@v7
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Get MSRV package metadata
         id: metadata
