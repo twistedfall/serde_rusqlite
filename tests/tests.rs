@@ -326,6 +326,23 @@ fn test_tuple() {
 }
 
 #[test]
+fn test_from_rows_already_exhausted() {
+	let con = rusqlite::Connection::open_in_memory().unwrap();
+	let mut stmt = con.prepare("SELECT 1").unwrap();
+	let mut rows = stmt.query([]).unwrap();
+	assert!(rows.next().unwrap().is_some());
+	assert!(rows.next().unwrap().is_none());
+
+	let mut borrowed = from_rows_ref::<i64>(&mut rows);
+	assert!(borrowed.next().is_none());
+	assert!(borrowed.next().is_none());
+
+	let mut owned = from_rows::<i64>(rows);
+	assert!(owned.next().is_none());
+	assert!(owned.next().is_none());
+}
+
+#[test]
 fn test_struct() {
 	{
 		#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]

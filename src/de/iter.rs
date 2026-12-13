@@ -57,15 +57,11 @@ impl<D: DeserializeOwned> Iterator for DeserRowsRef<'_, '_, D> {
 
 #[inline]
 fn deser_row<D: DeserializeOwned>(row: rusqlite::Result<Option<&Row>>, columns: &Option<Vec<String>>) -> Option<Result<D>> {
-	if let Some(columns) = columns {
-		match row {
-			Ok(Some(row)) => Some(crate::from_row_with_columns(row, columns)),
-			Ok(None) => None,
-			Err(e) => Some(Err(e.into())),
-		}
-	} else {
-		Some(Err(Error::ColumnNamesNotAvailable))
-	}
+	Some(match (row.transpose()?, columns) {
+		(Ok(row), Some(columns)) => crate::from_row_with_columns(row, columns),
+		(Ok(_), None) => Err(Error::ColumnNamesNotAvailable),
+		(Err(e), _) => Err(e.into()),
+	})
 }
 
 fn columns_from_rows(rows: &Rows) -> Option<Vec<String>> {
