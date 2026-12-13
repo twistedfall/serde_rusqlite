@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 
-use rusqlite::types::{ToSqlOutput, Value, ValueRef};
+use rusqlite::types::Value;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_rusqlite::{
@@ -542,19 +542,13 @@ fn pluck_named() {
 	};
 
 	let plucked = to_params_named_with_fields(item, &["flavor", "id"]).unwrap();
-	let sqlified = plucked
-		.iter()
-		.map(|(n, x)| (n.as_str(), x.to_sql().unwrap()))
-		.collect::<Vec<_>>();
+	let params = plucked.to_slice();
+	let names = params.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+	assert_eq!([":id", ":flavor"], names.as_slice());
 
-	assert_eq!(
-		vec![
-			(":id", ToSqlOutput::Owned(Value::Integer(15))),
-			(
-				":flavor",
-				ToSqlOutput::Borrowed(ValueRef::Text("choco and caramel".as_bytes()))
-			),
-		],
-		sqlified
-	);
+	let con = rusqlite::Connection::open_in_memory().unwrap();
+	let values: (Value, Value) = con
+		.query_row("SELECT :id, :flavor", params.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
+		.unwrap();
+	assert_eq!((Value::Integer(15), Value::Text("choco and caramel".into())), values);
 }
